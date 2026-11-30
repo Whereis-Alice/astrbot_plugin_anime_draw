@@ -212,7 +212,7 @@ class AnimeDrawPlugin(GameRuntime, DrawGame, ExchangeGame, Star):
         menu_lines = [
             "抽卡 / ck　抽取群卡池角色",
             "结婚 <短码>　收集抽到的角色",
-            "离婚 <角色ID>",
+            "离婚 <角色名或ID>",
             "最爱 <角色ID>",
             "查询 <角色ID> [图片序号]",
             "搜索 <角色名称>",
@@ -387,24 +387,50 @@ class AnimeDrawPlugin(GameRuntime, DrawGame, ExchangeGame, Star):
 
     @filter.command("离婚")
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
-    async def handle_divorce(self, event: AstrMessageEvent, cid: str = ""):
-        """解除自己与指定角色的婚姻。"""
+    async def handle_divorce(self, event: AstrMessageEvent, target: GreedyStr):
+        """按角色名、别名或 ID 解除自己与指定角色的婚姻。"""
         if not self._game_enabled(event):
             return
         event.should_call_llm(True)
-        if not re.fullmatch(r"[0-9]{1,12}", str(cid)):
-            yield event.plain_result("用法：离婚 <角色ID>")
+        target = str(target or "").strip()
+        if not target:
+            yield event.plain_result("用法：离婚 <角色名或ID>")
             return
-        gid, uid, cid = self._scope(event), str(event.get_sender_id()), str(int(cid))
-        owner_key = f"{gid}:{cid}:married_to"
+        gid, uid = self._scope(event), str(event.get_sender_id())
         async with self._get_group_lock(gid), self.store.transaction():
-            owner = await self.store.get(owner_key)
-            if owner == uid:
-                await self._remove_partner(gid, uid, cid)
-                await self.store.delete(owner_key)
-        char = self.char_manager.get_character_by_id(cid)
-        name = char["name"] if char else cid
-        yield event.plain_result(f"已与 {name} 离婚。" if owner == uid else "你尚未与该角色结婚。")
+            cid, message = await self._resolve_divorce_target(gid, uid, target)
+            if cid:
+                owner_key = f"{gid}:{cid}:married_to"
+                if await self.store.get(owner_key) == uid:
+                    await self._remove_partner(gid, uid, cid)
+                    await self.store.delete(owner_key)
+                    char = self.char_manager.get_character_by_id(cid)
+                    message = f"已与 {char['name'] if char else cid} 离婚。"
+        yield event.plain_result(message)
+
+    async def _resolve_divorce_target(self, gid: str, uid: str, target: str) -> tuple[str, str]:
+        if re.fullmatch(r"[0-9]{1,12}", target):
+            return str(int(target)), "你尚未与该角色结婚。"
+        partners = await self.store.get(f"{gid}:{uid}:partners", []) or []
+        characters = {
+            char["id"]: char for cid in partners if (char := self.char_manager.get_character_by_id(cid))
+        }
+        matches = self.char_manager.match_character_name(
+            target, characters=characters.values(), allow_partial=False,
+        )
+        if len(matches) == 1:
+            return str(matches[0]["id"]), "你尚未与该角色结婚。"
+        if not matches:
+            return "", f"后宫里没有名称或别名为「{target}」的角色。可用「我的后宫」查看角色 ID。"
+        lines = [f"你的后宫有 {len(matches)} 个角色匹配「{target}」，请用角色 ID 指定："]
+        for char in matches[:8]:
+            cid = char["id"]
+            works = self.char_manager.get_works(cid)
+            source = f" · {works[0]}" if works else ""
+            lines.append(f"{char['name']}{source} · 离婚 {cid}")
+        if len(matches) > 8:
+            lines.append("其余角色 ID 可在「我的后宫」查看。")
+        return "", "\n".join(lines)
 
     async def _remove_partner(self, gid: str, uid: str, cid: str) -> None:
         key = f"{gid}:{uid}:partners"

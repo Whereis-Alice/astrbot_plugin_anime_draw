@@ -2,6 +2,7 @@ import json
 import random
 import re
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 
 from .work_sources import WorkSources
@@ -151,22 +152,25 @@ class CharacterManager:
             return key_lower in name or key_lower in alias
         return [c for c in chars if matches(c)]
 
-    def match_character_name(self, keyword: str) -> list[dict]:
-        """Prefer exact names and aliases, then return partial matches."""
+    def match_character_name(
+        self, keyword: str, *, characters: Iterable[dict] | None = None, allow_partial: bool = True,
+    ) -> list[dict]:
+        """Match names and aliases, optionally within a supplied set of characters."""
         def normalize(value: str) -> str:
             return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
         query = normalize(keyword)
         if not query:
             return []
+        pool = self.load_characters() if characters is None else characters
         exact = []
         partial = []
-        for character in self.load_characters():
+        for character in pool:
             fields = [normalize(character.get(field) or "") for field in ("name", "alias")]
             names = [part.strip() for field in fields for part in re.split(r"[/|、]", field)]
             if query in fields or query in names:
                 exact.append(character)
-            elif any(query in field for field in fields):
+            elif allow_partial and any(query in field for field in fields):
                 partial.append(character)
         return exact or partial
 
